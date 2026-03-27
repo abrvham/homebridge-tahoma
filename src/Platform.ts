@@ -12,6 +12,8 @@ export let Services: typeof Service;
 export let Characteristics: typeof Characteristic;
 
 const DEFAULT_RETRY_DELAY = 60;
+const MAX_RETRY_DELAY = 300; // Cap retry delay at 5 minutes
+const RECONNECT_DELAY = 60; // Reconnect delay after disconnect in seconds
 
 /**
  * HomebridgePlatform
@@ -30,6 +32,7 @@ export class Platform implements DynamicPlatformPlugin {
     private translations;
     private executionPromise;
     private retryDelay = DEFAULT_RETRY_DELAY;
+    private reconnectTimer?: ReturnType<typeof setTimeout>;
 
     constructor(public readonly log: Logger, public readonly config: PlatformConfig, public readonly api: API) {
         Services = this.api.hap.Service;
@@ -59,6 +62,18 @@ export class Platform implements DynamicPlatformPlugin {
             },
         });
         this.client = new Client(logger, config);
+
+        this.client.on('disconnect', () => {
+            this.log.warn('Disconnected from cloud, scheduling reconnect in ' + RECONNECT_DELAY + ' sec...');
+            if (this.reconnectTimer) {
+                clearTimeout(this.reconnectTimer);
+            }
+            this.reconnectTimer = setTimeout(() => {
+                this.log.info('Attempting reconnection...');
+                this.retryDelay = DEFAULT_RETRY_DELAY;
+                this.discoverDevices();
+            }, RECONNECT_DELAY * 1000);
+        });
 
         // When this event is fired it means Homebridge has restored all cached accessories from disk.
         // Dynamic Platform plugins should only register new accessories after this event was fired,
@@ -195,7 +210,7 @@ export class Platform implements DynamicPlatformPlugin {
             this.log.error(error);
             this.log.error('Retry in ' + this.retryDelay + ' sec...');
             setTimeout(this.discoverDevices.bind(this), this.retryDelay * 1000);
-            this.retryDelay *= 2;
+            this.retryDelay = Math.min(this.retryDelay * 2, MAX_RETRY_DELAY);
         }
     }
 
